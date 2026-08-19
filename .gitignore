@@ -1,0 +1,15 @@
+node_modules/
+package-lock.json
+
+# MCPサーバー・ダッシュボード等、このリポジトリの対象外
+src/mcp-server.js
+src/mechanics.js
+scripts/build-dashboard.js
+dashboard.html
+GENERALIZING.md
+
+# 実行のたびに再生成される出力
+logs/
+results*.json
+
+tmp_tweet_images/

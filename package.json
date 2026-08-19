@@ -1,0 +1,9 @@
+{
+  "name": "kabi-hapi-simulator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "いばるみがわりハピナス対たべのこしカビゴンの勝率をモンテカルロ法で計算するNode.js製シミュレーター",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
