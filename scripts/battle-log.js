@@ -20,6 +20,10 @@
 //   node scripts/battle-log.js --trials=1000000 <パターン> <buildId>
 //   node scripts/battle-log.js --trials=1000000 --seed=999 <パターン> build3_mao
 //
+// --csv=<path> を追加すると、集計サマリーとは別に、全試行分の内訳（1行=1試行）をCSVファイルに
+// 書き出す（Excel等で自分で集計・グラフ化したい場合用）。列は trial,seed,winner,turns,cause。
+//   node scripts/battle-log.js --trials=1000000 --csv=result.csv <パターン> <buildId>
+//
 // パターン（開幕シナリオ、A〜Gの1文字で指定。省略時A。①〜⑦の番号にそのままA〜Gが対応する）:
 //   A = ①  none_t1_ibaru          T0なし・T1いばる（比較用）
 //   B = ②  none                    T0なし・T1でんじは（採用形）
@@ -37,10 +41,11 @@
 // データセットに含まれないため（のしかかり=0.3, おんがえし=0 のみ既知）、それ以外の技を使う場合は
 // 末尾に0〜1の数値で明示すること（省略時は0=追加効果なしとして計算する）。
 
+const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { simulateTrial } = require('../src/battle');
-const { mulberry32 } = require('../src/rng');
-const { simulateBatch } = require('../src/simulate');
+const { mulberry32, deriveSeed } = require('../src/rng');
+const { simulateBatch, wilsonInterval } = require('../src/simulate');
 const { DEFENDERS, BLISSEY } = require('../src/builds');
 const data = require('../src/data');
 
@@ -149,21 +154,57 @@ function runSingle(argv) {
   console.log(`# 同じ結果を再現するコマンド: node scripts/battle-log.js ${argsForRepro}`);
 }
 
-function runBatch(argv, trials, baseSeed) {
+function runBatch(argv, trials, baseSeed, csvPath) {
   const [patternArg, ...defenderArgs] = argv;
   const { patternKey, openingScenario } = parsePattern(patternArg);
   const defender = parseDefender(defenderArgs);
-
   const config = { attacker: BLISSEY, defender };
-  const result = simulateBatch(config, { trials, seed: baseSeed, openingScenario, sampleLogCount: 0 });
+
+  if (!csvPath) {
+    const result = simulateBatch(config, { trials, seed: baseSeed, openingScenario, sampleLogCount: 0 });
+    console.log(`# 相手=${defender.label}  パターン=${patternKey}  試行数=${trials}  seed起点=${baseSeed}`);
+    console.log(`ハピナス勝ち: ${result.blisseyWins}`);
+    console.log(`${defender.name}勝ち: ${result.defenderWins}`);
+    if (result.draws) console.log(`相討ち: ${result.draws}`);
+    if (result.timeouts) console.log(`打ち切り: ${result.timeouts}`);
+    console.log(`ハピナス勝率: ${(result.winRate * 100).toFixed(2)}%（95%信頼区間 ${(result.winRateCI95.lower * 100).toFixed(2)}%〜${(result.winRateCI95.upper * 100).toFixed(2)}%）`);
+    console.log(`中央値ターン数: ${result.turnStats.median}`);
+    return;
+  }
+
+  // --csv指定時は全試行を自前ループし、1行=1試行でCSVに書き出しながら集計する
+  let blisseyWins = 0;
+  let defenderWins = 0;
+  let draws = 0;
+  let timeouts = 0;
+  const turnsList = [];
+  const csvStream = fs.createWriteStream(csvPath, { encoding: 'utf8' });
+  csvStream.write('trial,seed,winner,turns,cause\n');
+
+  for (let i = 0; i < trials; i += 1) {
+    const seed = deriveSeed(baseSeed, i);
+    const result = simulateTrial(config, mulberry32(seed), { keepLog: false, openingScenario });
+    if (result.winner === 'blissey') blisseyWins += 1;
+    else if (result.winner === 'defender') defenderWins += 1;
+    else if (result.winner === 'draw') draws += 1;
+    else if (result.winner === 'timeout') timeouts += 1;
+    turnsList.push(result.turns);
+    csvStream.write(`${i},${seed},${result.winner},${result.turns},${result.causeCategory}\n`);
+  }
+  csvStream.end();
+
+  turnsList.sort((a, b) => a - b);
+  const median = turnsList[Math.floor(turnsList.length / 2)] || 0;
+  const ci = wilsonInterval(blisseyWins, trials);
 
   console.log(`# 相手=${defender.label}  パターン=${patternKey}  試行数=${trials}  seed起点=${baseSeed}`);
-  console.log(`ハピナス勝ち: ${result.blisseyWins}`);
-  console.log(`${defender.name}勝ち: ${result.defenderWins}`);
-  if (result.draws) console.log(`相討ち: ${result.draws}`);
-  if (result.timeouts) console.log(`打ち切り: ${result.timeouts}`);
-  console.log(`ハピナス勝率: ${(result.winRate * 100).toFixed(2)}%（95%信頼区間 ${(result.winRateCI95.lower * 100).toFixed(2)}%〜${(result.winRateCI95.upper * 100).toFixed(2)}%）`);
-  console.log(`中央値ターン数: ${result.turnStats.median}`);
+  console.log(`ハピナス勝ち: ${blisseyWins}`);
+  console.log(`${defender.name}勝ち: ${defenderWins}`);
+  if (draws) console.log(`相討ち: ${draws}`);
+  if (timeouts) console.log(`打ち切り: ${timeouts}`);
+  console.log(`ハピナス勝率: ${((blisseyWins / trials) * 100).toFixed(2)}%（95%信頼区間 ${(ci.lower * 100).toFixed(2)}%〜${(ci.upper * 100).toFixed(2)}%）`);
+  console.log(`中央値ターン数: ${median}`);
+  console.log(`CSV書き出し: ${csvPath}`);
 }
 
 function main() {
@@ -173,7 +214,7 @@ function main() {
       const trials = Number(flags.trials);
       if (!Number.isFinite(trials) || trials <= 0) throw new Error(`--trials は正の整数で指定してください: "${flags.trials}"`);
       const baseSeed = flags.seed !== undefined ? Number(flags.seed) : 12345;
-      runBatch(rest, trials, baseSeed);
+      runBatch(rest, trials, baseSeed, flags.csv);
     } else {
       runSingle(rest);
     }
