@@ -55,7 +55,7 @@ node scripts/battle-log.js --trials=<N> <パターン> <buildId>
 ```
 
 seedは省略でき、内部で決定的に1試行ずつずらしながらN回分を実行し、勝敗数・勝率・95%信頼区間を
-まとめて出力する。
+まとめて標準出力に表示する（ファイルには保存しない。残したい場合はシェルの`>`でリダイレクトすること）。
 
 ```
 node scripts/battle-log.js --trials=1000000 C build2_stoic
